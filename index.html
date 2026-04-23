@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>多格式文件編輯器 (MD, PDF, ODT)</title>
+    
+    <!-- 引入 Tailwind CSS 進行樣式設計 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 引入 html2pdf.js 用於輸出 PDF -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    
+    <!-- 引入 Turndown.js 用於輸出 Markdown -->
+    <script src="https://unpkg.com/turndown/dist/turndown.js"></script>
+    
+    <!-- 引入 JSZip 和 FileSaver.js 用於在前端打包生成 ODT 檔案 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+    
+    <!-- 引入 Sortable.js 用於拖曳排序 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.2/Sortable.min.js"></script>
+
+    <style>
+        /* 編輯器基本樣式與焦點外框消除 */
+        [contenteditable]:empty:before {
+            content: attr(placeholder);
+            color: #9ca3af;
+            cursor: text;
+        }
+        [contenteditable]:focus {
+            outline: none;
+        }
+        /* 確保匯出 PDF 時的排版 */
+        .pdf-export-wrapper {
+            background-color: white !important;
+        }
+        /* 防止 PDF 匯出時卡片或內容被中斷切割 */
+        .break-inside-avoid {
+            page-break-inside: avoid;
+            break-inside: avoid;
+        }
+        /* 修改模式的覆蓋層樣式 */
+        .edit-overlay {
+            display: none;
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            z-index: 10;
+            align-items: center;
+            justify-content: center;
+            border-radius: inherit;
+        }
+        .edit-ui-active .edit-overlay {
+            display: flex;
+        }
+        /* 針對插入的圖片進行樣式限制，避免破版 */
+        .document-content img {
+            max-width: 100%;
+            height: auto;
+            border-radius: 0.5rem;
+            margin: 1rem 0;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+
+        /* === 新增：PDF 匯出專用的緊湊模式 === */
+        .pdf-export-mode {
+            padding: 0px !important; 
+            min-height: auto !important; 
+            display: block !important; /* 解除最外層的 flex，避免影響 PDF 分頁引擎 */
+        }
+        
+        /* 【極度重要】解除 overflow: hidden，這是造成 html2pdf 切割文字與表格的元兇 */
+        .pdf-export-mode .overflow-hidden {
+            overflow: visible !important;
+        }
+        /* 取消群組的 flex-col 排序，改用 block 確保分頁正常 */
+        .pdf-export-mode .flex-col {
+            display: block !important;
+        }
+        .pdf-export-mode .gap-4 > div {
+            margin-bottom: 4px !important; /* 替代 flex 的 gap */
+        }
+
+        /* 強化內部元素防切割機制 */
+        .pdf-export-mode table,
+        .pdf-export-mode tr,
+        .pdf-export-mode th,
+        .pdf-export-mode td,
+        .pdf-export-mode img,
+        .pdf-export-mode .break-inside-avoid {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+        }
+
+        .pdf-export-mode #doc-title {
+            font-size: 18pt !important;
+            margin-bottom: 4px !important;
+            padding-bottom: 4px !important;
+            text-align: center !important; /* PDF 匯出時強制置中 */
+        }
+        .pdf-export-mode .mb-10 { margin-bottom: 8px !important; }
+        .pdf-export-mode .mb-4 { margin-bottom: 4px !important; }
+        .pdf-export-mode .gap-4 { gap: 4px !important; } 
+        .pdf-export-mode .mt-2 { margin-top: 2px !important; }
+        
+        .pdf-export-mode .p-6, .pdf-export-mode .p-5, .pdf-export-mode .p-4 { padding: 4px 10px !important; }
+        .pdf-export-mode .pl-4, .pdf-export-mode .sm\:pl-8 { 
+            padding-left: 12px !important; 
+            border-left-width: 2px !important; 
+        }
+        .pdf-export-mode .pl-7, .pdf-export-mode .pl-6 { padding-left: 12px !important; }
+        
+        /* Level 4 與 Level 5 壓縮 */
+        .pdf-export-mode .ml-4, .pdf-export-mode .sm\:ml-8 { margin-left: 15px !important; }
+        .pdf-export-mode .ml-8, .pdf-export-mode .sm\:ml-16 { margin-left: 20px !important; }
+        
+        .pdf-export-mode h2 { font-size: 14pt !important; margin-bottom: 2px !important; }
+        .pdf-export-mode h3 { font-size: 12pt !important; margin-bottom: 2px !important; }
+        .pdf-export-mode h4 { font-size: 11pt !important; margin-bottom: 2px !important; font-weight: bold !important; }
+        .pdf-export-mode h5 { font-size: 10.5pt !important; margin-bottom: 2px !important; font-weight: bold !important; }
+        .pdf-export-mode .mb-3, .pdf-export-mode .mb-2 { margin-bottom: 2px !important; }
+
+        .pdf-export-mode .text-lg,
+        .pdf-export-mode .text-base,
+        .pdf-export-mode .text-sm,
+        .pdf-export-mode .document-content,
+        .pdf-export-mode .document-content span,
+        .pdf-export-mode .document-content p {
+            font-size: 11pt !important; 
+            line-height: 1.35 !important;
+        }
+        .pdf-export-mode .document-content p {
+            margin-bottom: 0.1em !important;
+            margin-top: 0 !important;
+        }
+        /* 針對貼上的 Word 表格優化，強制防護水平破版與垂直切割 */
+        .pdf-export-mode table {
+            font-size: 10pt !important; 
+            width: 100% !important;
+            margin-bottom: 4px !important;
+            table-layout: fixed !important;
+            word-wrap: break-word !important;
+        }
+        .pdf-export-mode .shadow-sm, .pdf-export-mode .shadow { box-shadow: none !important; }
+        .pdf-export-mode .rounded-xl { border-radius: 4px !important; }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen text-gray-800 font-sans relative">
+
+    <div class="max-w-5xl mx-auto py-8 px-4 sm:px-6 lg:px-8">
+        
+        <!-- 標題區塊 -->
+        <div class="mb-8 text-center">
+            <h1 class="text-3xl font-bold text-gray-900 mb-2">多格式文件編輯器</h1>
+            <p class="text-gray-600">在瀏覽器中編輯文件，並自由匯出為 MD、PDF 或 ODT 格式</p>
+        </div>
+
+        <!-- 主畫面 -->
+        <div class="flex flex-col gap-6">
+            
+            <!-- 修正：移除 overflow-hidden，讓內部的 sticky 功能可以正常對應到瀏覽器視窗 -->
+            <div class="flex-1 flex flex-col bg-white rounded-xl shadow-md relative min-h-[500px]">
+                
+                <!-- 狀態一：初始畫面 -->
+                <!-- 修正：補上 rounded-xl 確保邊角圓潤 -->
+                <div id="view-init" class="absolute inset-0 flex flex-col items-center justify-center bg-white z-20 gap-6 rounded-xl">
+                    <button onclick="startWizard()" class="bg-blue-600 hover:bg-blue-700 text-white px-8 py-4 rounded-xl text-xl font-bold shadow-lg flex items-center gap-3 transition-transform hover:scale-105">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                        建立新文件
+                    </button>
+                    
+                    <div class="flex items-center gap-4">
+                        <div class="h-px bg-gray-300 w-16"></div>
+                        <span class="text-gray-400 font-medium">或</span>
+                        <div class="h-px bg-gray-300 w-16"></div>
+                    </div>
+
+                    <button onclick="triggerProjectImport()" class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-8 py-4 rounded-xl text-xl font-bold shadow flex items-center gap-3 transition-transform hover:scale-105 border border-gray-200">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
+                        載入專案檔 (.json)
+                    </button>
+                    <input type="file" id="project-upload" accept=".json" class="hidden" onchange="handleProjectImport(event)">
+                </div>
+
+                <!-- 狀態二：輸入精靈 -->
+                <!-- 修正：補上 rounded-xl 確保邊角圓潤 -->
+                <div id="view-wizard" class="absolute inset-0 flex flex-col items-center justify-center bg-gray-50 z-10 hidden p-6 overflow-y-auto rounded-xl">
+                    <!-- 步驟 1：輸入報告主題 -->
+                    <div id="wizard-step-topic" class="w-full max-w-lg bg-white p-8 rounded-xl shadow border text-center transition-all">
+                        <div class="inline-block bg-indigo-100 text-indigo-700 px-3 py-1 rounded-full text-sm font-bold mb-4">獨立設定</div>
+                        <h2 class="text-2xl font-bold mb-2 text-gray-800">設定報告主題</h2>
+                        <p class="text-gray-500 mb-6">（做為整份文件的最大的主標題）</p>
+                        <!-- 改為 textarea 支援多行輸入 -->
+                        <textarea id="wizard-topic" class="w-full border border-gray-300 rounded-lg p-4 text-xl mb-6 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y text-center" rows="3" placeholder="例如：2026 年度專案報告&#10;(可自由換行)"></textarea>
+                        <button onclick="submitTopic()" class="w-full bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-lg font-bold text-lg transition-colors">確認主題並顯示</button>
+                    </div>
+
+                    <!-- 步驟 2：輸入段落標題 -->
+                    <div id="wizard-step-title" class="w-full max-w-lg bg-white p-8 rounded-xl shadow border text-center hidden transition-all">
+                        <h2 id="step-title-header" class="text-2xl font-bold mb-6 text-gray-800">新增標題 (第 1 段)</h2>
+                        
+                        <input type="text" id="wizard-sec-title" class="w-full border border-gray-300 rounded-lg p-4 text-xl mb-6 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="例如：前言、市場分析、細節說明..." onkeypress="if(event.key === 'Enter') submitSectionTitle()">
+                        <div class="flex gap-4">
+                            <button id="btn-prev-title" onclick="prevFromTitle()" class="w-1/3 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-100 font-bold transition-colors py-3">上一步</button>
+                            <button onclick="submitSectionTitle()" class="w-2/3 bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-lg font-bold text-lg transition-colors">下一步</button>
+                        </div>
+                    </div>
+
+                    <!-- 步驟 3：輸入段落內容 -->
+                    <div id="wizard-step-content" class="w-full max-w-3xl bg-white p-8 rounded-xl shadow border hidden flex-col h-full max-h-[85vh] transition-all">
+                        <h2 id="step-content-header" class="text-2xl font-bold mb-4 text-gray-800">輸入內容 (第 1 段)</h2>
+                        
+                        <input type="file" id="image-upload" accept="image/*" class="hidden" onchange="handleImageUpload(event)">
+                        
+                        <div class="w-full flex-1 border border-gray-300 rounded-lg mb-6 flex flex-col overflow-hidden">
+                            <div class="bg-gray-50 border-b border-gray-300 px-3 py-2 flex items-center gap-3">
+                                <button onclick="triggerImageUpload()" class="flex items-center gap-1 px-3 py-1.5 text-sm bg-white border border-gray-300 rounded hover:bg-blue-50 hover:text-blue-600 transition-colors shadow-sm font-medium" title="選擇圖片檔案插入">
+                                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                                    插入圖片
+                                </button>
+                                <span class="text-xs text-gray-500 hidden sm:inline">💡 提示：支援直接使用 Ctrl+V 貼上截圖</span>
+                            </div>
+                            <div id="wizard-sec-content" contenteditable="true" class="w-full flex-1 p-4 text-lg focus:outline-none overflow-y-auto document-content bg-white" placeholder="在此輸入本段落的內容... (支援文字換行與圖片)"></div>
+                        </div>
+
+                        <div class="flex flex-col sm:flex-row gap-3 justify-end mt-auto">
+                            <button onclick="prevFromContent()" class="px-5 py-3 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-100 font-bold transition-colors">上一步</button>
+                            <button id="btn-add-next" onclick="addNextSection()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-3 rounded-lg font-bold transition-colors shadow-sm flex items-center justify-center gap-2">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 5a1 1 0 011 1v3h3a1 1 0 110 2h-3v3a1 1 0 11-2 0v-3H6a1 1 0 110-2h3V6a1 1 0 011-1z" clip-rule="evenodd" /></svg>
+                                新增下一筆
+                            </button>
+                            <button id="btn-finish" onclick="finishWizard()" class="bg-green-600 hover:bg-green-700 text-white px-6 py-3 rounded-lg font-bold transition-colors shadow-sm">完成並顯示</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 狀態三：文件預覽區 -->
+                <!-- 修正：補上 rounded-xl 確保邊角圓潤 -->
+                <div id="view-editor" class="flex-1 flex flex-col hidden bg-gray-50 rounded-xl">
+                    <!-- 修正：加入 sticky top-0 z-40 讓操作列固定在畫面頂部，並加上半透明毛玻璃效果 -->
+                    <div class="sticky top-0 z-40 bg-blue-50/95 backdrop-blur-sm border-b border-blue-200 px-4 py-3 flex flex-wrap justify-between items-center gap-3 rounded-t-xl shadow-sm">
+                        <div class="flex flex-wrap gap-2 mb-2 sm:mb-0">
+                            <button onclick="resumeWizardForNewSection()" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                                新增內容
+                            </button>
+                            <button id="btn-toggle-edit" onclick="toggleEditMode()" class="bg-amber-500 hover:bg-amber-600 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                                修改卡片
+                            </button>
+                            <button id="btn-toggle-sort" onclick="toggleSortMode()" class="bg-indigo-500 hover:bg-indigo-600 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8h16M4 16h16" /></svg>
+                                調整排序
+                            </button>
+                            
+                            <div class="w-px h-6 bg-blue-200 mx-1 hidden sm:block"></div>
+                            
+                            <button onclick="openReportTargetModal()" class="bg-slate-600 hover:bg-slate-700 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap">
+                                ＋ 右陳
+                            </button>
+                            <button onclick="openReporterModal()" class="bg-slate-700 hover:bg-slate-800 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap">
+                                ＋ 報告人
+                            </button>
+                        </div>
+                        
+                        <div id="export-actions" class="flex flex-wrap items-center gap-2 opacity-50 pointer-events-none transition-opacity duration-300">
+                            <span class="text-sm text-blue-800 font-bold mr-1">儲存/匯出：</span>
+                            <button onclick="exportProject()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap" title="儲存為專案檔，以便日後重新載入修改">
+                                .json
+                            </button>
+                            <div class="w-px h-6 bg-blue-200 mx-1"></div>
+                            <button onclick="exportPDF()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap">
+                                PDF
+                            </button>
+                            <button onclick="exportMD()" class="bg-slate-800 hover:bg-slate-900 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap">
+                                MD
+                            </button>
+                            <button onclick="exportODT()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 rounded-lg font-bold text-sm shadow transition-colors flex items-center gap-1 whitespace-nowrap">
+                                ODT
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="document-block" class="flex-1 flex flex-col p-8 min-h-[500px] bg-white m-0 sm:m-4 sm:rounded-xl sm:shadow-sm">
+                        <div class="relative mb-4 pb-4 border-b-2 border-gray-100 rounded-lg">
+                            <!-- 加入 text-center 與 whitespace-pre-wrap 支援換行與置中 -->
+                            <div id="doc-title" class="text-4xl font-bold text-gray-900 text-center whitespace-pre-wrap"></div>
+                            <div class="edit-overlay backdrop-blur-sm bg-white/70">
+                                <button onclick="startEditTopic()" class="bg-amber-500 text-white px-6 py-2 rounded-lg shadow font-bold hover:bg-amber-600 transition-colors">修改主題</button>
+                            </div>
+                        </div>
+                        <div id="editor" class="flex-1 text-lg leading-relaxed text-gray-800 document-content">
+                        </div>
+                    </div>
+
+                    <div id="sort-block" class="flex-1 flex flex-col p-8 min-h-[500px] bg-white m-0 sm:m-4 sm:rounded-xl sm:shadow-sm hidden">
+                        <div class="mb-4 pb-4 border-b-2 border-gray-100 flex justify-between items-center">
+                            <h2 class="text-2xl font-bold text-gray-900">拖曳以調整段落排序與層級</h2>
+                            <p class="text-gray-500 text-sm">此處僅供排序正文內容 (右陳與報告人將自動固定於文末)</p>
+                        </div>
+                        <div id="sort-list" class="flex flex-col gap-3"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 右陳 Modal -->
+    <div id="modal-report-target" class="fixed inset-0 bg-gray-900/50 z-50 hidden flex items-center justify-center backdrop-blur-sm">
+        <div class="bg-white w-full max-w-md rounded-xl shadow-xl p-6 m-4">
+            <h3 class="text-xl font-bold text-gray-800 mb-4">設定右陳單位</h3>
+            <p class="text-sm text-gray-500 mb-4">將會以獨立卡片的形式，固定顯示在報告正文的最後方。</p>
+            
+            <div id="report-target-list" class="space-y-3 mb-2 max-h-60 overflow-y-auto pr-1"></div>
+            
+            <button onclick="addReportTargetInput()" class="text-blue-600 hover:text-blue-800 text-sm font-bold mb-6 flex items-center gap-1 mt-2">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" /></svg>
+                新增單位
+            </button>
+
+            <div class="flex justify-end gap-3">
+                <button onclick="closeReportTargetModal()" class="px-4 py-2 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-100 font-bold">取消</button>
+                <button onclick="saveReportTarget()" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-bold">確認儲存</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 報告人 Modal -->
+    <div id="modal-reporter" class="fixed inset-0 bg-gray-900/50 z-50 hidden flex items-center justify-center backdrop-blur-sm">
+        <div class="bg-white w-full max-w-md rounded-xl shadow-xl p-6 m-4">
+            <h3 class="text-xl font-bold text-gray-800 mb-4">設定報告人資訊</h3>
+            <p class="text-sm text-gray-500 mb-4">此資訊將永遠固定在整份文件的最尾端。</p>
+            <div class="space-y-4 mb-6">
+                <div>
+                    <label class="block text-sm font-bold text-gray-700 mb-1">單位：</label>
+                    <input type="text" id="input-rep-unit" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+                <div>
+                    <label class="block text-sm font-bold text-gray-700 mb-1">職稱：</label>
+                    <input type="text" id="input-rep-title" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+                <div>
+                    <label class="block text-sm font-bold text-gray-700 mb-1">姓名：</label>
+                    <input type="text" id="input-rep-name" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+                <div>
+                    <label class="block text-sm font-bold text-gray-700 mb-1">電子郵件：</label>
+                    <input type="email" id="input-rep-email" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+                <div>
+                    <label class="block text-sm font-bold text-gray-700 mb-1">聯絡電話：</label>
+                    <input type="text" id="input-rep-phone" class="w-full border border-gray-300 rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none">
+                </div>
+            </div>
+            <div class="flex justify-end gap-3">
+                <button onclick="closeReporterModal()" class="px-4 py-2 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-100 font-bold">取消</button>
+                <button onclick="saveReporter()" class="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-bold">確認儲存</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let documentTopic = '';
+        let sections = [];
+        let currentSectionIndex = 0;
+        let editModeUIActive = false;
+        let isEditingData = false;
+        let isSortingMode = false;
+        let sortableInstance = null;
+
+        // 特殊卡片狀態
+        let showReportTarget = false;
+        let reportTargets = []; 
+        let showReporterInfo = false;
+        let reporterInfo = { unit: '', title: '', name: '', email: '', phone: '' };
+
+        // ==========================================
+        // --- 動態編號產生邏輯 ---
+        // ==========================================
+        
+        function numberToChinese(num, uppercase = false) {
+            if (num <= 0) return '';
+            const digits = uppercase ? ['零', '壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖'] : ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+            const ten = uppercase ? '拾' : '十';
+
+            if (num < 10) return digits[num];
+            if (num === 10) return ten;
+            if (num < 20) return ten + (num % 10 === 0 ? '' : digits[num % 10]);
+            if (num < 100) {
+                const tens = Math.floor(num / 10);
+                const ones = num % 10;
+                return digits[tens] + ten + (ones === 0 ? '' : digits[ones]);
+            }
+            return num.toString();
+        }
+
+        // 計算目前標題應有的編號前綴字串
+        function getNumberedTitle(sec, counters) {
+            let prefix = '';
+            
+            if (sec.level === 2) {
+                counters.l2++; counters.l3 = 0; counters.l4 = 0; counters.l5 = 0;
+                prefix = numberToChinese(counters.l2, true) + '、';
+            } else if (sec.level === 3) {
+                counters.l3++; counters.l4 = 0; counters.l5 = 0;
+                prefix = numberToChinese(counters.l3, false) + '、';
+            } else if (sec.level === 4) {
+                counters.l4++; counters.l5 = 0;
+                prefix = '(' + numberToChinese(counters.l4, false) + ')、';
+            } else if (sec.level === 5) {
+                counters.l5++;
+                prefix = counters.l5 + '、';
+            }
+            
+            // 即使標題為空，也會輸出編碼，確保文件格式不斷裂
+            return prefix + (sec.title || '');
+        }
+
+        // ==========================================
+        // --- 專案匯入/匯出邏輯 ---
+        // ==========================================
+        
+        function triggerProjectImport() {
+            document.getElementById('project-upload').click();
+        }
+
+        function handleProjectImport(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    const data = JSON.parse(e.target.result);
+                    if (data.topic !== undefined && Array.isArray(data.sections)) {
+                        document.getElementById('view-init').classList.add('hidden');
+                        documentTopic = data.topic;
+                        sections = data.sections;
+                        
+                        showReportTarget = data.showReportTarget || false;
+                        if (Array.isArray(data.reportTargets)) {
+                            reportTargets = data.reportTargets;
+                        } else if (data.reportTarget) {
+                            reportTargets = [data.reportTarget];
+                        } else {
+                            reportTargets = [];
+                        }
+                        
+                        showReporterInfo = data.showReporterInfo || false;
+                        reporterInfo = data.reporterInfo || { unit: '', title: '', name: '', email: '', phone: '' };
+
+                        currentSectionIndex = 0;
+                        isEditingData = false;
+                        if (editModeUIActive) toggleEditMode();
+                        if (isSortingMode) toggleSortMode();
+                        renderPreview();
+                    } else {
+                        alert("檔案格式不正確！");
+                    }
+                } catch (err) {
+                    alert("無法解析檔案！請確定這是由本系統匯出的 .json 專案檔。");
+                }
+            };
+            reader.readAsText(file);
+            event.target.value = ''; 
+        }
+
+        function getExportFilename(extension, suffix = "") {
+            // 將可能包含換行符號的主題轉換為適合檔名的格式 (以空格取代換行)
+            const topic = documentTopic ? documentTopic.trim().replace(/[\r\n]+/g, ' ') : "未命名文件";
+            const now = new Date();
+            const yyyy = now.getFullYear();
+            const mm = String(now.getMonth() + 1).padStart(2, '0');
+            const dd = String(now.getDate()).padStart(2, '0');
+            const dateStr = `${yyyy}${mm}${dd}`; 
+            return `${topic}_${dateStr}${suffix}.${extension}`;
+        }
+
+        function exportProject() {
+            ensureEditModeClosedBeforeExport();
+            const projectData = {
+                topic: documentTopic,
+                sections: sections,
+                showReportTarget: showReportTarget,
+                reportTargets: reportTargets,
+                showReporterInfo: showReporterInfo,
+                reporterInfo: reporterInfo
+            };
+            const blob = new Blob([JSON.stringify(projectData, null, 2)], { type: 'application/json;charset=utf-8' });
+            saveAs(blob, getExportFilename('json', '_project'));
+        }
+
+        // ==========================================
+        // --- 特殊卡片 (右陳 & 報告人) 邏輯 ---
+        // ==========================================
+        
+        function renderReportTargetInputs() {
+            const container = document.getElementById('report-target-list');
+            container.innerHTML = '';
+            if (reportTargets.length === 0) reportTargets.push('');
+            
+            reportTargets.forEach((target, index) => {
+                container.innerHTML += `
+                    <div class="flex items-center gap-2">
+                        <input type="text" value="${escapeXml(target)}" class="report-target-input w-full border border-gray-300 rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="例如：臺灣臺北地方檢察署...">
+                        <button onclick="removeReportTargetInput(${index})" class="text-red-500 hover:text-red-700 p-2 shrink-0" title="移除此單位">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                        </button>
+                    </div>
+                `;
+            });
+        }
+
+        function addReportTargetInput() {
+            updateReportTargetsFromUI();
+            reportTargets.push('');
+            renderReportTargetInputs();
+        }
+
+        function removeReportTargetInput(index) {
+            updateReportTargetsFromUI();
+            reportTargets.splice(index, 1);
+            if (reportTargets.length === 0) reportTargets.push(''); 
+            renderReportTargetInputs();
+        }
+
+        function updateReportTargetsFromUI() {
+            const inputs = document.querySelectorAll('.report-target-input');
+            reportTargets = Array.from(inputs).map(input => input.value);
+        }
+
+        function openReportTargetModal() {
+            renderReportTargetInputs();
+            document.getElementById('modal-report-target').classList.remove('hidden');
+        }
+        function closeReportTargetModal() {
+            document.getElementById('modal-report-target').classList.add('hidden');
+        }
+        function saveReportTarget() {
+            updateReportTargetsFromUI();
+            reportTargets = reportTargets.filter(t => t.trim() !== ''); 
+            showReportTarget = reportTargets.length > 0;
+            closeReportTargetModal();
+            renderPreview();
+        }
+        function deleteReportTarget() {
+            if(confirm('確定要移除「右陳」卡片嗎？')) {
+                showReportTarget = false;
+                reportTargets = [];
+                renderPreview();
+            }
+        }
+
+        function openReporterModal() {
+            document.getElementById('input-rep-unit').value = reporterInfo.unit;
+            document.getElementById('input-rep-title').value = reporterInfo.title;
+            document.getElementById('input-rep-name').value = reporterInfo.name;
+            document.getElementById('input-rep-email').value = reporterInfo.email;
+            document.getElementById('input-rep-phone').value = reporterInfo.phone;
+            document.getElementById('modal-reporter').classList.remove('hidden');
+        }
+        function closeReporterModal() {
+            document.getElementById('modal-reporter').classList.add('hidden');
+        }
+        function saveReporter() {
+            reporterInfo = {
+                unit: document.getElementById('input-rep-unit').value.trim(),
+                title: document.getElementById('input-rep-title').value.trim(),
+                name: document.getElementById('input-rep-name').value.trim(),
+                email: document.getElementById('input-rep-email').value.trim(),
+                phone: document.getElementById('input-rep-phone').value.trim()
+            };
+            showReporterInfo = Object.values(reporterInfo).some(val => val !== '');
+            closeReporterModal();
+            renderPreview();
+        }
+        function deleteReporter() {
+            if(confirm('確定要移除「報告人」卡片嗎？')) {
+                showReporterInfo = false;
+                reporterInfo = { unit: '', title: '', name: '', email: '', phone: '' };
+                renderPreview();
+            }
+        }
+
+        // ==========================================
+        // --- 圖片插入處理邏輯 ---
+        // ==========================================
+        
+        function triggerImageUpload() {
+            document.getElementById('image-upload').click();
+        }
+
+        function handleImageUpload(event) {
+            const file = event.target.files[0];
+            if (file) insertImageFile(file);
+            event.target.value = ''; 
+        }
+
+        function insertImageFile(file) {
+            if (!file.type.startsWith('image/')) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const base64 = e.target.result;
+                const contentDiv = document.getElementById('wizard-sec-content');
+                contentDiv.focus();
+                document.execCommand('insertImage', false, base64);
+            };
+            reader.readAsDataURL(file);
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const contentDiv = document.getElementById('wizard-sec-content');
+            contentDiv.addEventListener('paste', (e) => {
+                const items = (e.clipboardData || e.originalEvent.clipboardData).items;
+                for (let index in items) {
+                    const item = items[index];
+                    if (item.kind === 'file' && item.type.startsWith('image/')) {
+                        const blob = item.getAsFile();
+                        insertImageFile(blob);
+                        e.preventDefault(); 
+                    }
+                }
+            });
+        });
+
+        // ==========================================
+        // --- 畫面與精靈控制邏輯 ---
+        // ==========================================
+        
+        function startWizard() {
+            documentTopic = '';
+            sections = [];
+            currentSectionIndex = 0;
+            showReportTarget = false;
+            reportTargets = [];
+            showReporterInfo = false;
+            reporterInfo = { unit: '', title: '', name: '', email: '', phone: '' };
+
+            document.getElementById('view-init').classList.add('hidden');
+            document.getElementById('view-wizard').classList.remove('hidden');
+            showStep('wizard-step-topic');
+            document.getElementById('wizard-topic').value = '';
+            document.getElementById('wizard-topic').focus();
+        }
+
+        function showStep(stepId) {
+            ['wizard-step-topic', 'wizard-step-title', 'wizard-step-content'].forEach(id => {
+                const el = document.getElementById(id);
+                if(el) {
+                    el.classList.add('hidden');
+                    el.classList.remove('flex');
+                }
+            });
+            const target = document.getElementById(stepId);
+            target.classList.remove('hidden');
+            if(stepId === 'wizard-step-content') target.classList.add('flex');
+        }
+
+        function toggleEditMode() {
+            editModeUIActive = !editModeUIActive;
+            const btn = document.getElementById('btn-toggle-edit');
+            const docBlock = document.getElementById('document-block');
+            
+            if(editModeUIActive) {
+                btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg> 結束修改`;
+                btn.classList.replace('bg-amber-500', 'bg-gray-500');
+                btn.classList.replace('hover:bg-amber-600', 'hover:bg-gray-600');
+                docBlock.classList.add('edit-ui-active');
+            } else {
+                btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg> 修改卡片`;
+                btn.classList.replace('bg-gray-500', 'bg-amber-500');
+                btn.classList.replace('hover:bg-gray-600', 'hover:bg-amber-600');
+                docBlock.classList.remove('edit-ui-active');
+            }
+        }
+
+        function toggleSortMode() {
+            isSortingMode = !isSortingMode;
+            const btn = document.getElementById('btn-toggle-sort');
+            const docBlock = document.getElementById('document-block');
+            const sortBlock = document.getElementById('sort-block');
+            
+            if (isSortingMode) {
+                if (editModeUIActive) toggleEditMode();
+                
+                btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" /></svg> 完成排序`;
+                btn.classList.replace('bg-indigo-500', 'bg-green-600');
+                btn.classList.replace('hover:bg-indigo-600', 'hover:bg-green-700');
+                
+                docBlock.classList.add('hidden');
+                sortBlock.classList.remove('hidden');
+                
+                renderSortList();
+            } else {
+                applyNewSortOrder();
+                
+                btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8h16M4 16h16" /></svg> 調整排序`;
+                btn.classList.replace('bg-green-600', 'bg-indigo-500');
+                btn.classList.replace('hover:bg-green-700', 'hover:bg-indigo-600');
+                
+                sortBlock.classList.add('hidden');
+                docBlock.classList.remove('hidden');
+                
+                renderPreview();
+            }
+        }
+
+        function renderSortList() {
+            const listContainer = document.getElementById('sort-list');
+            let html = '';
+            
+            if (sections.length === 0) {
+                listContainer.innerHTML = '<p class="text-gray-400 italic text-center py-6">目前沒有可排序的段落。</p>';
+                return;
+            }
+
+            // 在預覽排序時也套用編號計算
+            let sortCounters = { l2: 0, l3: 0, l4: 0, l5: 0 };
+
+            sections.forEach((sec, index) => {
+                const level = sec.level || 2;
+                
+                let badgeClass = 'bg-blue-100 text-blue-800 border-blue-200';
+                let indentClass = '';
+                if (level === 3) {
+                    badgeClass = 'bg-teal-100 text-teal-800 border-teal-200';
+                    indentClass = 'ml-8';
+                } else if (level === 4) {
+                    badgeClass = 'bg-purple-100 text-purple-800 border-purple-200';
+                    indentClass = 'ml-16';
+                } else if (level === 5) {
+                    badgeClass = 'bg-orange-100 text-orange-800 border-orange-200';
+                    indentClass = 'ml-24';
+                }
+
+                // 取得帶有自動編號的標題顯示文字
+                const displayTitle = getNumberedTitle(sec, sortCounters);
+                
+                const tempDiv = document.createElement('div');
+                tempDiv.innerHTML = sec.content || '';
+                const plainText = tempDiv.innerText;
+                const contentSnippet = plainText ? plainText.substring(0, 30) + '...' : (sec.content.includes('<img') ? '[包含圖片]' : '');
+                
+                html += `
+                <div data-id="${index}" class="flex items-center gap-4 bg-white border border-gray-200 p-4 rounded-lg shadow-sm cursor-move hover:shadow-md hover:border-blue-300 transition-all ${indentClass}">
+                    <div class="text-gray-400 cursor-grab px-1">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" /></svg>
+                    </div>
+                    
+                    <div>
+                        <select class="level-selector border border-gray-300 rounded text-sm px-2 py-1 bg-gray-50 font-bold text-gray-700 outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer" onchange="handleSortLevelChange()">
+                            <option value="2" ${level === 2 ? 'selected' : ''}>大標題</option>
+                            <option value="3" ${level === 3 ? 'selected' : ''}>次標題</option>
+                            <option value="4" ${level === 4 ? 'selected' : ''}>小標題</option>
+                            <option value="5" ${level === 5 ? 'selected' : ''}>次小標題</option>
+                        </select>
+                    </div>
+
+                    <div class="flex-1 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 overflow-hidden">
+                        <span class="font-bold text-gray-800 truncate ${badgeClass} px-2 py-1 rounded text-sm">${escapeXml(displayTitle)}</span>
+                        ${contentSnippet ? `<span class="text-sm text-gray-500 truncate flex-1">${escapeXml(contentSnippet)}</span>` : ''}
+                    </div>
+                </div>`;
+            });
+            
+            listContainer.innerHTML = html;
+            
+            if (sortableInstance) sortableInstance.destroy();
+            sortableInstance = new Sortable(listContainer, {
+                animation: 150,
+                ghostClass: 'bg-blue-50',
+                handle: '.cursor-grab',
+                onEnd: function () {
+                    // 拖曳結束後，套用新順序，並重新渲染以刷新編號！
+                    applyNewSortOrder();
+                    renderSortList();
+                }
+            });
+        }
+
+        function handleSortLevelChange() {
+            // 下拉選單層級變更時，立即套用資料，並重整以刷新編號與縮排
+            applyNewSortOrder();
+            renderSortList();
+        }
+
+        function applyNewSortOrder() {
+            const listContainer = document.getElementById('sort-list');
+            if (listContainer.children.length === 0 || !listContainer.querySelector('[data-id]')) return;
+            
+            const newSections = [];
+            Array.from(listContainer.querySelectorAll('[data-id]')).forEach(child => {
+                const id = parseInt(child.getAttribute('data-id'));
+                const select = child.querySelector('.level-selector');
+                const sec = sections[id];
+                
+                if (select) {
+                    sec.level = parseInt(select.value);
+                }
+                newSections.push(sec);
+            });
+            
+            sections = newSections;
+        }
+
+        function startEditTopic() {
+            document.getElementById('view-editor').classList.add('hidden');
+            document.getElementById('export-actions').classList.add('opacity-50', 'pointer-events-none');
+            document.getElementById('view-wizard').classList.remove('hidden');
+            
+            document.getElementById('wizard-topic').value = documentTopic;
+            showStep('wizard-step-topic');
+            document.getElementById('wizard-topic').focus();
+        }
+
+        function startEditSection(index) {
+            isEditingData = true;
+            currentSectionIndex = index;
+
+            document.getElementById('btn-add-next').classList.add('hidden');
+            document.getElementById('btn-finish').innerText = '儲存修改';
+            
+            const btnPrevTitle = document.getElementById('btn-prev-title');
+            btnPrevTitle.innerText = '取消修改';
+            btnPrevTitle.onclick = cancelEdit;
+
+            const sec = sections[index];
+            updateCurrentLevel(sec.level || 2);
+            // 編輯時顯示「無編號」的原始文字
+            document.getElementById('wizard-sec-title').value = sec.title;
+            document.getElementById('wizard-sec-content').innerHTML = sec.content || '';
+
+            document.getElementById('view-editor').classList.add('hidden');
+            document.getElementById('export-actions').classList.add('opacity-50', 'pointer-events-none');
+            document.getElementById('view-wizard').classList.remove('hidden');
+            
+            showStep('wizard-step-title');
+            document.getElementById('wizard-sec-title').focus();
+        }
+
+        function cancelEdit() {
+            isEditingData = false;
+            resetWizardButtons();
+            renderPreview(); 
+        }
+
+        function resetWizardButtons() {
+            document.getElementById('btn-add-next').classList.remove('hidden');
+            document.getElementById('btn-finish').innerText = '完成並顯示';
+            
+            const btnPrevTitle = document.getElementById('btn-prev-title');
+            btnPrevTitle.innerText = '上一步';
+            btnPrevTitle.onclick = prevFromTitle;
+        }
+
+        function deleteSection(index) {
+            if(confirm('確定要刪除這張卡片嗎？')) {
+                sections.splice(index, 1);
+                renderPreview();
+            }
+        }
+
+        function renderPreview() {
+            document.getElementById('doc-title').innerText = documentTopic;
+            let htmlContent = '';
+            
+            if (sections.length === 0 && !showReportTarget && !showReporterInfo) {
+                htmlContent = '<p class="text-gray-400 italic text-center py-10 border-2 border-dashed border-gray-200 rounded-lg">目前尚無段落內容。請點擊上方「新增內容」開始撰寫。</p>';
+            } else {
+                let groupedData = [];
+                let currentGroup = null;
+
+                // 第一階段：計算自動編號與結構化
+                let previewCounters = { l2: 0, l3: 0, l4: 0, l5: 0 };
+
+                sections.forEach((sec, index) => {
+                    if (!sec.title && !sec.content) return;
+                    
+                    // 計算含編號的標題顯示字串
+                    const displayTitleStr = getNumberedTitle(sec, previewCounters);
+
+                    if (sec.level === 2) {
+                        currentGroup = {
+                            displayTitle: displayTitleStr,
+                            content: sec.content,
+                            events: [],
+                            originalIndex: index
+                        };
+                        groupedData.push(currentGroup);
+                    } else if (sec.level >= 3 && sec.level <= 5) {
+                        const eventObj = {
+                            displayTitle: displayTitleStr,
+                            content: sec.content,
+                            level: sec.level,
+                            originalIndex: index
+                        };
+                        if (currentGroup) {
+                            currentGroup.events.push(eventObj);
+                        } else {
+                            currentGroup = {
+                                displayTitle: '',
+                                content: '',
+                                events: [eventObj],
+                                originalIndex: null 
+                            };
+                            groupedData.push(currentGroup);
+                        }
+                    }
+                });
+
+                // 第二階段：繪製正文卡片
+                groupedData.forEach((group) => {
+                    // 移除外層群組的 break-inside-avoid，讓群組之間可以跨頁
+                    htmlContent += `<div class="mb-10">`; 
+                    
+                    if (group.displayTitle || group.content) {
+                        // 將 break-inside-avoid 精確套用在實體「主標題卡片」上
+                        htmlContent += `
+                        <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-4 relative overflow-hidden transition-shadow hover:shadow-md break-inside-avoid">
+                            <div class="absolute top-0 left-0 w-1.5 h-full bg-blue-500"></div>
+                            ${group.displayTitle ? `<h2 class="text-2xl font-bold mb-3 text-gray-800 ml-2">${escapeXml(group.displayTitle)}</h2>` : ''}
+                            ${group.content ? `<div class="text-gray-700 leading-relaxed ml-2 document-content">${group.content}</div>` : ''}`;
+                            
+                        if (group.originalIndex !== null) {
+                            htmlContent += `
+                            <div class="edit-overlay backdrop-blur-sm bg-white/70">
+                                <button onclick="startEditSection(${group.originalIndex})" class="bg-amber-500 text-white px-4 py-2 rounded-lg shadow font-bold hover:bg-amber-600 transition-colors">修改此卡片</button>
+                                <button onclick="deleteSection(${group.originalIndex})" class="bg-red-500 text-white px-4 py-2 rounded-lg shadow font-bold hover:bg-red-600 transition-colors ml-2">刪除</button>
+                            </div>`;
+                        }
+                        htmlContent += `</div>`;
+                    }
+
+                    if (group.events.length > 0) {
+                        htmlContent += `<div class="pl-4 sm:pl-8 border-l-[3px] border-teal-200 flex flex-col gap-4 mt-2 ml-2 sm:ml-4">`;
+                        group.events.forEach(ev => {
+                            const isLvl4 = ev.level === 4;
+                            const isLvl5 = ev.level === 5;
+                            
+                            let cardMargin = "";
+                            if (isLvl4) cardMargin = "ml-4 sm:ml-8 mt-1";
+                            if (isLvl5) cardMargin = "ml-8 sm:ml-16 mt-1";
+
+                            let borderColor = "bg-teal-400";
+                            let dotColor = "bg-teal-500";
+                            let textColor = "text-teal-800";
+                            
+                            if (isLvl4) {
+                                borderColor = "bg-purple-400"; dotColor = "bg-purple-500"; textColor = "text-purple-800";
+                            } else if (isLvl5) {
+                                borderColor = "bg-orange-400"; dotColor = "bg-orange-500"; textColor = "text-orange-800";
+                            }
+
+                            const titleTag = isLvl5 ? "h5" : (isLvl4 ? "h4" : "h3");
+                            const titleSize = isLvl5 ? "text-sm" : (isLvl4 ? "text-base" : "text-lg");
+
+                            // 將 break-inside-avoid 精確套用在實體「次標題小卡片」上
+                            htmlContent += `
+                            <div class="bg-white rounded-xl p-4 sm:p-5 border ${isLvl4 ? 'border-purple-100' : (isLvl5 ? 'border-orange-100' : 'border-teal-100')} shadow-sm hover:shadow transition-shadow relative overflow-hidden break-inside-avoid ${cardMargin}">
+                                <div class="absolute top-0 left-0 w-1 h-full ${borderColor}"></div>
+                                ${ev.displayTitle ? `
+                                <${titleTag} class="${titleSize} font-bold mb-2 ${textColor} flex items-center ml-2">
+                                    <span class="w-2.5 h-2.5 rounded-full ${dotColor} mr-2 shadow-sm"></span>
+                                    ${escapeXml(ev.displayTitle)}
+                                </${titleTag}>` : ''}
+                                ${ev.content ? `<div class="text-gray-600 leading-relaxed pl-7 document-content">${ev.content}</div>` : ''}
+                                
+                                <div class="edit-overlay backdrop-blur-sm bg-white/70">
+                                    <button onclick="startEditSection(${ev.originalIndex})" class="bg-amber-500 text-white px-4 py-2 rounded-lg shadow font-bold hover:bg-amber-600 transition-colors">修改此卡片</button>
+                                    <button onclick="deleteSection(${ev.originalIndex})" class="bg-red-500 text-white px-4 py-2 rounded-lg shadow font-bold hover:bg-red-600 transition-colors ml-2">刪除</button>
+                                </div>
+                            </div>`;
+                        });
+                        htmlContent += `</div>`; 
+                    }
+                    htmlContent += `</div>`; 
+                });
+
+                // 繪製右陳卡片
+                if (showReportTarget && reportTargets.length > 0) {
+                    htmlContent += `
+                    <div class="mb-10">
+                        <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-4 relative overflow-hidden transition-shadow hover:shadow-md break-inside-avoid">
+                            <div class="absolute top-0 left-0 w-1.5 h-full bg-slate-500"></div>
+                            <h2 class="text-2xl font-bold mb-3 text-gray-800 ml-2">右陳</h2>
+                            <div class="text-gray-800 ml-2 document-content flex flex-col gap-2 mt-4">
+                                ${reportTargets.map(t => `<h2 class="text-2xl font-bold">${escapeXml(t)}</h2>`).join('')}
+                            </div>
+                            <div class="edit-overlay backdrop-blur-sm bg-white/70">
+                                <button onclick="openReportTargetModal()" class="bg-amber-500 text-white px-4 py-2 rounded-lg shadow font-bold hover:bg-amber-600 transition-colors">修改此卡片</button>
+                                <button onclick="deleteReportTarget()" class="bg-red-500 text-white px-4 py-2 rounded-lg shadow font-bold hover:bg-red-600 transition-colors ml-2">刪除</button>
+                            </div>
+                        </div>
+                    </div>`;
+                }
+
+                // 繪製報告人卡片
+                if (showReporterInfo) {
+                    htmlContent += `
+                    <div class="mb-10">
+                        <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-6 mb-4 relative overflow-hidden transition-shadow hover:shadow-md break-inside-avoid">
+                            <div class="absolute top-0 left-0 w-1.5 h-full bg-slate-700"></div>
+                            <div class="text-gray-700 leading-relaxed ml-2 document-content space-y-1">
+                                <p><strong>報告人</strong></p>
+                                ${reporterInfo.unit ? `<p><strong>單位：</strong> ${escapeXml(reporterInfo.unit)}</p>` : ''}
+                                ${reporterInfo.title ? `<p><strong>職稱：</strong> ${escapeXml(reporterInfo.title)}</p>` : ''}
+                                ${reporterInfo.name ? `<p><strong>姓名：</strong> ${escapeXml(reporterInfo.name)}</p>` : ''}
+                                ${reporterInfo.email ? `<p><strong>電子郵件：</strong> ${escapeXml(reporterInfo.email)}</p>` : ''}
+                                ${reporterInfo.phone ? `<p><strong>聯絡電話：</strong> ${escapeXml(reporterInfo.phone)}</p>` : ''}
+                            </div>
+                            <div class="edit-overlay backdrop-blur-sm bg-white/70">
+                                <button onclick="openReporterModal()" class="bg-amber-500 text-white px-4 py-2 rounded-lg shadow font-bold hover:bg-amber-600 transition-colors">修改此卡片</button>
+                                <button onclick="deleteReporter()" class="bg-red-500 text-white px-4 py-2 rounded-lg shadow font-bold hover:bg-red-600 transition-colors ml-2">刪除</button>
+                            </div>
+                        </div>
+                    </div>`;
+                }
+            }
+
+            document.getElementById('editor').innerHTML = htmlContent;
+            document.getElementById('view-wizard').classList.add('hidden');
+            document.getElementById('view-editor').classList.remove('hidden');
+            document.getElementById('export-actions').classList.remove('opacity-50', 'pointer-events-none');
+        }
+
+        function submitTopic() {
+            const topicInput = document.getElementById('wizard-topic').value.trim();
+            documentTopic = topicInput || '未命名報告';
+            renderPreview();
+        }
+
+        function submitSectionTitle() {
+            const titleInput = document.getElementById('wizard-sec-title').value.trim();
+            sections[currentSectionIndex].title = titleInput || `(標題未命名)`;
+            showStep('wizard-step-content');
+            
+            document.getElementById('wizard-sec-content').innerHTML = sections[currentSectionIndex].content || '';
+            document.getElementById('wizard-sec-content').focus();
+        }
+
+        function addNextSection() {
+            sections[currentSectionIndex].content = document.getElementById('wizard-sec-content').innerHTML.trim();
+            currentSectionIndex++;
+            if (!sections[currentSectionIndex]) {
+                // 預設層級繼承上一個，或是預設主標題
+                const lastLevel = sections[currentSectionIndex - 1] ? sections[currentSectionIndex - 1].level : 2;
+                sections.push({ title: '', content: '', level: lastLevel });
+            }
+            updateSectionLabels();
+            showStep('wizard-step-title');
+            document.getElementById('wizard-sec-title').value = sections[currentSectionIndex].title;
+            document.getElementById('wizard-sec-title').focus();
+        }
+
+        function prevFromTitle() {
+            sections[currentSectionIndex].title = document.getElementById('wizard-sec-title').value.trim();
+            if (currentSectionIndex === 0) {
+                sections.pop();
+                renderPreview();
+            } else {
+                sections.pop();
+                currentSectionIndex--;
+                updateSectionLabels();
+                document.getElementById('wizard-sec-content').innerHTML = sections[currentSectionIndex].content || '';
+                showStep('wizard-step-content');
+            }
+        }
+
+        function prevFromContent() {
+            sections[currentSectionIndex].content = document.getElementById('wizard-sec-content').innerHTML.trim();
+            document.getElementById('wizard-sec-title').value = sections[currentSectionIndex].title;
+            showStep('wizard-step-title');
+        }
+
+        function updateCurrentLevel(level) {
+            if (sections[currentSectionIndex]) {
+                sections[currentSectionIndex].level = level;
+                updateSectionLabels();
+            }
+        }
+
+        function updateSectionLabels() {
+            const level = sections[currentSectionIndex].level || 2;
+            let titleLabel = '大標題';
+            let placeholder = '請輸入內容...';
+            
+            if (level === 3) titleLabel = '次標題';
+            else if (level === 4) titleLabel = '小標題';
+            else if (level === 5) titleLabel = '次小標題';
+            
+            const actionWord = isEditingData ? '修改' : '新增';
+
+            document.getElementById('step-title-header').innerText = `${actionWord}標題 (第 ${currentSectionIndex + 1} 筆)`;
+            document.getElementById('step-content-header').innerText = `輸入內容 (第 ${currentSectionIndex + 1} 筆)`;
+            document.getElementById('wizard-sec-title').placeholder = placeholder;
+        }
+
+        function resumeWizardForNewSection() {
+            isEditingData = false;
+            resetWizardButtons();
+            currentSectionIndex = sections.length;
+            sections.push({ title: '', content: '', level: 2 });
+            updateSectionLabels();
+            
+            document.getElementById('view-editor').classList.add('hidden');
+            document.getElementById('export-actions').classList.add('opacity-50', 'pointer-events-none');
+            document.getElementById('view-wizard').classList.remove('hidden');
+            showStep('wizard-step-title');
+            document.getElementById('wizard-sec-title').value = '';
+            document.getElementById('wizard-sec-title').focus();
+        }
+
+        function finishWizard() {
+            if (sections[currentSectionIndex]) {
+                sections[currentSectionIndex].content = document.getElementById('wizard-sec-content').innerHTML.trim();
+            }
+            if (isEditingData) {
+                isEditingData = false;
+                resetWizardButtons();
+            }
+            renderPreview();
+        }
+
+        function ensureEditModeClosedBeforeExport() {
+            if (editModeUIActive) toggleEditMode();
+            if (isSortingMode) toggleSortMode();
+        }
+
+        // ==========================================
+        // --- 匯出功能 ---
+        // ==========================================
+        
+        function exportMD() {
+            ensureEditModeClosedBeforeExport();
+            const title = document.getElementById('doc-title').innerText.trim();
+            const editorHtml = document.getElementById('editor').innerHTML;
+            
+            const turndownService = new TurndownService({
+                headingStyle: 'atx',
+                codeBlockStyle: 'fenced'
+            });
+            let markdown = turndownService.turndown(editorHtml);
+            
+            const titleLines = title ? title.split('\n').filter(l => l.trim() !== '') : [];
+            let finalContent = (titleLines.length > 0 ? titleLines.map(t => `# ${t}`).join('\n') + '\n\n' : '') + markdown;
+            
+            const blob = new Blob([finalContent], { type: 'text/markdown;charset=utf-8' });
+            saveAs(blob, getExportFilename('md'));
+        }
+
+        function exportPDF() {
+            ensureEditModeClosedBeforeExport();
+            const element = document.getElementById('document-block');
+            
+            element.classList.add('pdf-export-mode');
+            
+            const opt = {
+                margin:       10,
+                filename:     getExportFilename('pdf'),
+                image:        { type: 'jpeg', quality: 0.98 },
+                html2canvas:  { scale: 2, useCORS: true },
+                jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' },
+                pagebreak:    { mode: ['css', 'legacy'], avoid: ['.break-inside-avoid', 'tr', 'img', 'table'] }
+            };
+
+            html2pdf().set(opt).from(element).save().then(() => {
+                element.classList.remove('pdf-export-mode');
+            });
+        }
+
+        function exportODT() {
+            ensureEditModeClosedBeforeExport();
+            const title = document.getElementById('doc-title').innerText.trim();
+            let xmlContent = '';
+            
+            if (title) {
+                title.split('\n').forEach(line => {
+                    if(line.trim() !== '') {
+                        xmlContent += `<text:h text:style-name="Heading_20_1" text:outline-level="1">${escapeXml(line.trim())}</text:h>\n`;
+                    }
+                });
+            }
+            
+            let exportCounters = { l2: 0, l3: 0, l4: 0, l5: 0 };
+            
+            sections.forEach(sec => {
+                const displayTitle = getNumberedTitle(sec, exportCounters);
+                if (displayTitle) {
+                    let styleName = "Heading_20_2";
+                    let outlineLvl = "2";
+                    if (sec.level === 3) {
+                        styleName = "Heading_20_3";
+                        outlineLvl = "3";
+                    } else if (sec.level === 4) {
+                        styleName = "Heading_20_4";
+                        outlineLvl = "4";
+                    } else if (sec.level === 5) {
+                        styleName = "Heading_20_5";
+                        outlineLvl = "5";
+                    }
+                    xmlContent += `<text:h text:style-name="${styleName}" text:outline-level="${outlineLvl}">${escapeXml(displayTitle)}</text:h>\n`;
+                }
+                if (sec.content) {
+                    const tempDiv = document.createElement('div');
+                    tempDiv.innerHTML = sec.content;
+                    const plainText = tempDiv.innerText;
+                    const paragraphs = plainText.split('\n').filter(p => p.trim() !== '');
+                    xmlContent += paragraphs.map(p => `<text:p text:style-name="Standard">${escapeXml(p)}</text:p>`).join('\n') + '\n';
+                }
+            });
+
+            // 加入右陳與報告人至 ODT 檔案中
+            if (showReportTarget && reportTargets.length > 0) {
+                xmlContent += `<text:h text:style-name="Heading_20_2" text:outline-level="2">右陳</text:h>\n`;
+                reportTargets.forEach(t => {
+                    xmlContent += `<text:h text:style-name="Heading_20_2" text:outline-level="2">${escapeXml(t)}</text:h>\n`;
+                });
+            }
+            if (showReporterInfo) {
+                xmlContent += `<text:p text:style-name="Standard">報告人</text:p>\n`;
+                if (reporterInfo.unit) xmlContent += `<text:p text:style-name="Standard">單位：${escapeXml(reporterInfo.unit)}</text:p>\n`;
+                if (reporterInfo.title) xmlContent += `<text:p text:style-name="Standard">職稱：${escapeXml(reporterInfo.title)}</text:p>\n`;
+                if (reporterInfo.name) xmlContent += `<text:p text:style-name="Standard">姓名：${escapeXml(reporterInfo.name)}</text:p>\n`;
+                if (reporterInfo.email) xmlContent += `<text:p text:style-name="Standard">電子郵件：${escapeXml(reporterInfo.email)}</text:p>\n`;
+                if (reporterInfo.phone) xmlContent += `<text:p text:style-name="Standard">聯絡電話：${escapeXml(reporterInfo.phone)}</text:p>\n`;
+            }
+
+            const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+    <office:body>
+        <office:text>
+            ${xmlContent}
+        </office:text>
+    </office:body>
+</office:document-content>`;
+
+            const manifestXml = `<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+    <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>
+    <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+</manifest:manifest>`;
+
+            const mimetype = `application/vnd.oasis.opendocument.text`;
+
+            const zip = new JSZip();
+            zip.file("mimetype", mimetype);
+            zip.folder("META-INF").file("manifest.xml", manifestXml);
+            zip.file("content.xml", contentXml);
+
+            zip.generateAsync({ type: "blob", mimeType: mimetype }).then(function(content) {
+                saveAs(content, getExportFilename('odt'));
+            });
+        }
+
+        function escapeXml(unsafe) {
+            return unsafe.replace(/[<>&'"]/g, function (c) {
+                switch (c) {
+                    case '<': return '&lt;';
+                    case '>': return '&gt;';
+                    case '&': return '&amp;';
+                    case '\'': return '&apos;';
+                    case '"': return '&quot;';
+                }
+            });
+        }
+    </script>
+</body>
+</html>
